@@ -5,3 +5,7 @@ build-log.txt
 Journaux/
 .DS_Store
 *.xcodeproj
+Sauvegardes/
+Publication/
+bilan-*.md
+*.zip

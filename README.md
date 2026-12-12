@@ -29,6 +29,20 @@ The editor **never writes to the HPD-15 user memories**: it only uses the tempor
 - HPD-15 Device ID 17 (factory setting). Recommended: SYSTEM > UTILITY > Seq Sync = Int, SYSTEM > MIDI > Soft Thru = OFF.
 - To build: Xcode or just the Command Line Tools (`xcode-select --install`).
 
+## Install
+
+1. Download `HPD15-Editor-1.0-macOS.zip` from the [latest release](https://github.com/Kitusai/hpd15-editor/releases/latest) and unzip it.
+2. Move **Editeur HPD15** to your Applications folder.
+3. The application is not notarized by Apple, so macOS blocks it the first time:
+   1. A message says that "Editeur HPD15" was not opened: click **Done** (not *Move to Trash*).
+   2. Open **System Settings → Privacy & Security**, scroll down to Security and click **Open Anyway** next to the message about Editeur HPD15.
+   3. Click **Open Anyway** again in the dialog that appears.
+   4. Confirm with Touch ID or your administrator password.
+
+   After that, it opens normally.
+
+A user manual (in French) is available in [docs/HPD-15-Editor-manual-fr.pdf](docs/HPD-15-Editor-manual-fr.pdf).
+
 ## Build and run
 
 ```sh
@@ -38,7 +52,7 @@ swift run HPD15            # run directly
 ./make-app.sh              # or build "Editeur HPD15.app" (universal binary, custom icon)
 ```
 
-`make-app.sh` builds arm64 and x86_64 separately and merges them with `lipo`, so a full Xcode install is not required. The app is signed ad hoc: on another Mac, open it the first time with right-click > Open. When copying the app between Macs, zip it first (Finder > Compress): cloud drives may strip the executable permission.
+`make-app.sh` builds arm64 and x86_64 separately and merges them with `lipo`, so a full Xcode install is not required. The app is signed ad hoc, not notarized: on another Mac, the first launch follows the steps in *Install* above. When copying the app between Macs, zip it first (Finder > Compress): cloud drives may strip the executable permission.
 
 Other targets:
 
