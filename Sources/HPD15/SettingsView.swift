@@ -7,6 +7,7 @@ struct SettingsView: View {
     @ObservedObject private var palette = Palette.shared
     @AppStorage(Prefs.auditionOnClick) private var auditionOnClick = true
     @AppStorage(Prefs.auditionOnPick) private var auditionOnPick = true
+    @AppStorage(Prefs.auditionVelocity) private var auditionVelocity = 100
     @AppStorage(AppLanguage.key) private var appLanguage = "auto"
 
     var body: some View {
@@ -29,6 +30,15 @@ struct SettingsView: View {
                     Text(L("ÉCOUTE")).font(.system(size: 10, weight: .bold)).foregroundColor(Theme.dim)
                     Toggle(L("Faire sonner une zone quand on clique dessus"), isOn: $auditionOnClick)
                     Toggle(L("Faire sonner le son choisi dans la liste"), isOn: $auditionOnPick)
+                    HStack(spacing: 10) {
+                        Text(L("Volume d'écoute")).font(.system(size: 12)).frame(width: 128, alignment: .leading)
+                        HSlider(value: auditionVelocity, range: 1...127, defaultValue: 100) { auditionVelocity = $0 }
+                            .frame(width: 220)
+                        Text("\(auditionVelocity)").font(.system(size: 12, weight: .semibold, design: .monospaced))
+                            .frame(width: 34, alignment: .trailing)
+                    }
+                    Text(L("Force de la note envoyée par le Mac (1-127) quand il fait sonner un son. Baissez-la si certains sons sortent trop fort."))
+                        .font(.system(size: 11)).foregroundColor(Theme.dim).fixedSize(horizontal: false, vertical: true)
                     Text(L("Le son est joué par le HPD-15 lui-même (note envoyée sur le canal des pads)."))
                         .font(.system(size: 11)).foregroundColor(Theme.dim)
                 }

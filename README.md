@@ -12,12 +12,15 @@ The interface is available in **English and French** (automatic, or chosen in Se
 
 ## Features
 
-- **Set screen**: faithful drawing of the HPD-15 surface (pads A1–C5, ribbons, D Beam, pedal, external triggers). Select a zone by clicking it or by playing it. The 601 instruments are listed by family with search; one click assigns a sound to the selected pad and plays it. Per-pad level, tuning, pan (fixed / random / alternate), decay, sweep, color, reverb send and multi-effect routing are sent live to the HPD-15.
+- **Set screen**: faithful drawing of the HPD-15 surface (pads A1–C5, ribbons, D Beam, pedal, external triggers). Select a zone by clicking it or by playing it. The 601 instruments are listed by family with search; one click assigns a sound to the selected pad and plays it. Per-pad level, tuning, pan (fixed / random / alternate), decay, sweep, color, reverb send and multi-effect routing are sent live to the HPD-15. Drag a sound onto any zone of the drawing; mark favorite sounds.
+- **Dynamics** (new in 1.1): per-pad velocity curve (Linear, Exp, Log, Spline, Loud, Fix1–16) and trigger mode (Shot / Gate / Trig), velocity of the last hits received from each pad, audition at soft / medium / hard velocity. Handy to even out levels before recording.
+- **Copy, paste, swap** a zone's sound and settings (each zone keeps its MIDI note).
+- **Random composition**: draw sounds for all pads, one row or the selected zone, from chosen families, with padlocks on the zones to keep, *Again* and undo.
 - **Factory and user patches**: load any of the 160 presets or 80 user memories as the starting point of a set.
 - **Set effects**: reverb (18 types) and multi-effect (85 types, on/off, depth, level, reverb send), with the list of zones routed to the multi-effect. Effects are clearly shown as set-wide settings.
-- **Library**: one `.hpdset` file (JSON) per set, holding the complete patch data plus name, description and tags. Search, duplicate, move to Trash, **Save** (⌘S) / **Save as…** (⇧⌘S). *Send to HPD-15* writes the set into the current (temporary) patch, reads it back and checks it.
+- **Library**: one `.hpdset` file (JSON) per set, holding the complete patch data plus name, description and tags. Search, filter by tags, duplicate, move to Trash, **Save** (⌘S) / **Save as…** (⇧⌘S), with the option to replace an existing set. *Send to HPD-15* writes the set into the current (temporary) patch, reads it back and checks it.
 - **Patch changes made on the instrument** are detected and handled (automatic read, or a question if the set on screen has unsaved changes).
-- **Settings**: language, sound family colors, auditioning options.
+- **Settings**: language, sound family colors, auditioning options and audition volume.
 
 The editor **never writes to the HPD-15 user memories**: it only uses the temporary patch. Use [WRITE] on the instrument if you want to store a set there.
 
@@ -31,7 +34,7 @@ The editor **never writes to the HPD-15 user memories**: it only uses the tempor
 
 ## Install
 
-1. Download `HPD15-Editor-1.0-macOS.zip` from the [latest release](https://github.com/Kitusai/hpd15-editor/releases/latest) and unzip it.
+1. Download `HPD15-Editor-1.1-macOS.zip` from the [latest release](https://github.com/Kitusai/hpd15-editor/releases/latest) and unzip it.
 2. Move **Editeur HPD15** to your Applications folder.
 3. The application is not notarized by Apple, so macOS blocks it the first time:
    1. A message says that "Editeur HPD15" was not opened: click **Done** (not *Move to Trash*).
@@ -41,7 +44,7 @@ The editor **never writes to the HPD-15 user memories**: it only uses the tempor
 
    After that, it opens normally.
 
-A user manual (in French) is available in [docs/HPD-15-Editor-manual-fr.pdf](docs/HPD-15-Editor-manual-fr.pdf).
+User manuals: [English](docs/HPD-15-Editor-manual-en.pdf) · [French](docs/HPD-15-Editor-manual-fr.pdf).
 
 ## Build and run
 

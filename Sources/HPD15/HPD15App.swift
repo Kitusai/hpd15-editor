@@ -3,6 +3,7 @@ import AppKit
 
 @main
 struct HPD15App: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var model = AppModel()
 
     init() {
@@ -19,4 +20,9 @@ struct HPD15App: App {
                 .preferredColorScheme(.dark)
         }
     }
+}
+
+/// Fermer la dernière fenêtre quitte l'application (pas de menu restant seul à l'écran).
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 }

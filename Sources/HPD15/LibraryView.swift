@@ -4,10 +4,14 @@ import HPD15Core
 /// Feuille « Enregistrer sous… » : copie le set en cours dans un nouveau fichier sur le Mac.
 struct SaveAsSheet: View {
     @EnvironmentObject var m: AppModel
+    /// Nom affiché dans l'écran Set au moment d'ouvrir la feuille (même s'il n'a pas encore été validé).
+    var currentName: String? = nil
     @Environment(\.presentationMode) private var presentation
     @State private var name = ""
     @State private var details = ""
     @State private var tags = ""
+    /// Fichier existant portant le nom choisi : on demande s'il faut le remplacer.
+    @State private var existing: LibraryStore.Entry?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -25,22 +29,51 @@ struct SaveAsSheet: View {
                 Spacer()
                 Button(L("Annuler")) { presentation.wrappedValue.dismiss() }.buttonStyle(SoftButtonStyle())
                 Button(L("Enregistrer")) {
-                    m.saveAs(name: name, details: details, tags: splitTags(tags))
-                    presentation.wrappedValue.dismiss()
+                    if let e = m.libraryEntry(named: name) {
+                        existing = e
+                    } else {
+                        m.saveAs(name: name, details: details, tags: splitTags(tags))
+                        presentation.wrappedValue.dismiss()
+                    }
                 }
                 .buttonStyle(PrimaryButtonStyle())
                 .keyboardShortcut(.defaultAction)
             }
+            if let e = m.libraryEntry(named: name) {
+                Label(Lf("Un set « %@ » existe déjà : vous pourrez le remplacer ou garder les deux.", e.item.name),
+                      systemImage: "exclamationmark.triangle")
+                    .font(.system(size: 11)).foregroundColor(Theme.accent).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .alert(Lf("Remplacer « %@ » ?", existing?.item.name ?? ""),
+               isPresented: Binding(get: { existing != nil }, set: { if !$0 { existing = nil } })) {
+            Button(L("Annuler"), role: .cancel) { existing = nil }
+            Button(L("Garder les deux")) {
+                m.saveAs(name: name, details: details, tags: splitTags(tags))
+                existing = nil
+                presentation.wrappedValue.dismiss()
+            }
+            Button(L("Remplacer"), role: .destructive) {
+                if let e = existing { m.replace(e, name: name, details: details, tags: splitTags(tags)) }
+                existing = nil
+                presentation.wrappedValue.dismiss()
+            }
+        } message: {
+            Text(L("L'ancienne version est remplacée par le set en cours (elle va dans la corbeille du Mac si le nom du fichier change)."))
         }
         .padding(18)
         .frame(width: 480)
         .onAppear {
+            // On propose toujours le nom en cours d'édition ; « copie » seulement s'il n'a pas changé.
+            let edited = (currentName ?? m.image.name ?? "").trimmingCharacters(in: .whitespaces)
             if let e = m.loadedEntry {
-                name = e.item.name + L(" copie")
+                // Le nom du fichier peut dépasser les 10 caractères de l'appareil : on le garde s'il commence pareil.
+                let base = (edited.isEmpty || e.item.name.hasPrefix(edited)) ? e.item.name : edited
+                name = base == e.item.name ? base + L(" copie") : base
                 details = e.item.details
                 tags = e.item.tags.joined(separator: ", ")
             } else {
-                name = m.image.name ?? ""
+                name = edited
             }
         }
     }
@@ -62,11 +95,30 @@ struct LibraryView: View {
     @State private var draftTags = ""
     @State private var confirmTrash = false
     @State private var confirmSend = false
+    /// Étiquettes cochées : un set doit les avoir toutes.
+    @State private var tagFilter: Set<String> = []
+
+    /// Toutes les étiquettes de la bibliothèque, avec leur nombre de sets (casse ignorée pour le regroupement).
+    private var allTags: [(tag: String, count: Int)] {
+        var counts: [String: (String, Int)] = [:]
+        for e in library.entries {
+            for t in Set(e.item.tags.map { $0.lowercased() }) {
+                let shown = e.item.tags.first { $0.lowercased() == t } ?? t
+                counts[t] = (counts[t]?.0 ?? shown, (counts[t]?.1 ?? 0) + 1)
+            }
+        }
+        return counts.values.map { (tag: $0.0, count: $0.1) }
+            .sorted { $0.tag.localizedCaseInsensitiveCompare($1.tag) == .orderedAscending }
+    }
 
     private var filtered: [LibraryStore.Entry] {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
-        guard !q.isEmpty else { return library.entries }
-        return library.entries.filter { e in
+        let wanted = Set(tagFilter.map { $0.lowercased() })
+        let byTag = wanted.isEmpty ? library.entries : library.entries.filter { e in
+            wanted.isSubset(of: Set(e.item.tags.map { $0.lowercased() }))
+        }
+        guard !q.isEmpty else { return byTag }
+        return byTag.filter { e in
             e.item.name.lowercased().contains(q) || e.item.details.lowercased().contains(q)
                 || e.item.tags.contains(where: { $0.lowercased().contains(q) })
                 || e.item.zones.contains(where: { $0.sound.lowercased().contains(q) })
@@ -118,6 +170,19 @@ struct LibraryView: View {
                 Text("\(library.entries.count)").font(.system(size: 12, weight: .bold)).foregroundColor(Theme.dim)
             }
             TextField(L("Rechercher (nom, son, étiquette)…"), text: $query).textFieldStyle(.roundedBorder)
+            if !allTags.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 5) {
+                        FilterChip(label: L("Toutes"), on: tagFilter.isEmpty) { tagFilter = [] }
+                        ForEach(allTags, id: \.tag) { t in
+                            FilterChip(label: "\(t.tag) \(t.count)", on: tagFilter.contains(t.tag)) {
+                                if tagFilter.contains(t.tag) { tagFilter.remove(t.tag) } else { tagFilter.insert(t.tag) }
+                            }
+                        }
+                    }
+                }
+                .help(L("Étiquettes : cliquez pour ne garder que les sets qui les portent (plusieurs = toutes à la fois)."))
+            }
             ScrollView {
                 LazyVStack(spacing: 4) {
                     ForEach(filtered) { e in

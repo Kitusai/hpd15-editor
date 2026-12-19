@@ -109,6 +109,25 @@ public enum PatchMap {
         public static let midiNote = 0x23      // 2 octets nibblés, 0-128
     }
 
+    /// Courbes de vélocité (offset 11, 0-23), dans l'ordre du manuel (chapitre 2, « VeloCurve »).
+    /// Ordre à confirmer sur l'écran du HPD-15 (valeur 0 = Linear supposée).
+    public static let velocityCurveNames: [String] =
+        ["Linear", "Exp1", "Exp2", "Log1", "Log2", "Spline", "Loud1", "Loud2"] + (1...16).map { "Fix\($0)" }
+
+    public static func velocityCurveName(_ value: Int) -> String {
+        velocityCurveNames.indices.contains(value) ? velocityCurveNames[value] : "(\(value))"
+    }
+
+    /// Modes de déclenchement des pads et des Trig (offset 10). Exemple de la doc : 1 = Gate.
+    public static let triggerModeNames = ["Shot", "Gate", "Trig"]
+
+    /// Octets d'une zone repris par « Copier / Coller / Échanger » : le son et ses réglages (00-0F),
+    /// plus le mode de déclenchement et la courbe (10-11) entre deux pads ou Trig.
+    /// La note MIDI (23-24) n'est jamais copiée : deux zones auraient la même note.
+    public static func transferLength(from src: Zone, to dst: Zone) -> Int {
+        (src.isController || dst.isController) ? 0x10 : 0x12
+    }
+
     public enum EffectParam {
         public static let reverbType = 0x00
         public static let reverbAlgorithm = 0x02
@@ -237,18 +256,55 @@ public struct PatchImage: Equatable {
 
     /// Table note MIDI → zone, d'après les notes du patch (validé le 2026-11-14 : valeur = n° de note).
     /// Les rubans émettent aussi « leur note − 3 » selon le sens du geste (observé : 56 et 75).
-    public var noteMap: [Int: Zone] {
-        var map: [Int: Zone] = [:]
+    public var noteMap: [Int: Zone] { noteZones.compactMapValues { $0.first } }
+
+    /// Toutes les zones qui émettent chaque note (plusieurs si la note est partagée, ex. D Beam = C3).
+    /// Ordre : celui des zones (pads d'abord), puis les « note − 3 » des rubans.
+    public var noteZones: [Int: [Zone]] {
+        var map: [Int: [Zone]] = [:]
         for z in Zone.allCases {
             guard let s = zone(z), s.midiNoteRaw <= 127 else { continue }
-            if map[s.midiNoteRaw] == nil { map[s.midiNoteRaw] = z }
+            map[s.midiNoteRaw, default: []].append(z)
         }
         for z in [Zone.ribbonL, .ribbonR] {
-            if let s = zone(z), s.midiNoteRaw >= 3, s.midiNoteRaw <= 127, map[s.midiNoteRaw - 3] == nil {
-                map[s.midiNoteRaw - 3] = z
+            if let s = zone(z), s.midiNoteRaw >= 3, s.midiNoteRaw <= 127, !(map[s.midiNoteRaw - 3] ?? []).contains(z) {
+                map[s.midiNoteRaw - 3, default: []].append(z)
             }
         }
         return map
+    }
+
+    /// Autres zones émettant la même note que `z` (le HPD-15 ne les distingue pas en MIDI).
+    public func zonesSharingNote(with z: Zone) -> [Zone] {
+        guard let s = zone(z), s.midiNoteRaw <= 127 else { return [] }
+        return (noteZones[s.midiNoteRaw] ?? []).filter { $0 != z }
+    }
+
+    /// Note libre la plus proche de la note actuelle de `z` (pour un ruban, « note − 3 » doit aussi être libre).
+    public func freeNote(for z: Zone) -> Int? {
+        guard let s = zone(z) else { return nil }
+        var used = Set<Int>()
+        for (n, zs) in noteZones where zs.contains(where: { $0 != z }) { used.insert(n) }
+        let ribbon = (z == .ribbonL || z == .ribbonR)
+        func ok(_ n: Int) -> Bool {
+            guard (0...127).contains(n), !used.contains(n) else { return false }
+            return !ribbon || (n >= 3 && !used.contains(n - 3))
+        }
+        let start = min(127, s.midiNoteRaw)
+        for d in 1...127 {
+            if ok(start + d) { return start + d }
+            if ok(start - d) { return start - d }
+        }
+        return nil
+    }
+
+    /// Octets à écrire au début de `dst` pour lui donner le son et les réglages de `src`
+    /// (voir `PatchMap.transferLength`). Nil si une zone manque, ou si `src` est la pédale
+    /// avec un son réservé à la pédale (valeurs 601-615) et `dst` n'est pas la pédale.
+    public func transferBytes(from src: Zone, to dst: Zone) -> [UInt8]? {
+        guard src != dst, let s = zone(src), zone(dst) != nil else { return nil }
+        if s.inst > 600 && dst != .pedal { return nil }
+        return Array(s.raw[0..<PatchMap.transferLength(from: src, to: dst)])
     }
 
     /// Lecture d'une zone (nil si le bloc n'a pas été reçu).
@@ -279,6 +335,8 @@ public struct ZoneState: Equatable {
     public var reverbSend: Int { Int(raw[P.reverbSend]) }
     public var mfx: Bool { raw[P.mfxSwitch] != 0 }
     public var midiNoteRaw: Int { Nibble.decode(raw[P.midiNote..<(P.midiNote + 2)]) }
+    public var triggerMode: Int { Int(raw[P.triggerMode]) }
+    public var velocityCurve: Int { Int(raw[P.velocityCurve]) }
 
     public var panText: String {
         switch pan {
@@ -289,5 +347,20 @@ public struct ZoneState: Equatable {
         case 129: return "Alt"
         default: return "?\(pan)"
         }
+    }
+}
+
+/// Composition aléatoire : tire un son différent pour chaque zone, parmi `pool`.
+/// Les sons sont pris sans remise tant que le choix le permet.
+public enum RandomComposer {
+    public static func draw<G: RandomNumberGenerator>(pool: [Int], zones: [Zone], using rng: inout G) -> [Zone: Int] {
+        guard !pool.isEmpty else { return [:] }
+        var out: [Zone: Int] = [:]
+        var bag: [Int] = []
+        for z in zones {
+            if bag.isEmpty { bag = pool.shuffled(using: &rng) }
+            out[z] = bag.removeLast()
+        }
+        return out
     }
 }

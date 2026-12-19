@@ -82,6 +82,41 @@ enum HPD15Checks {
         } else { check("Zone A1 décodée", false) }
         check("Zone A2 absente", image.zone(.a2) == nil)
 
+        // 5b. Note partagée (cas réel TV-Orkest1 : D Beam = C3 = note 53)
+        var shared = PatchImage()
+        for (z, n) in [(Zone.c3, 53), (.dBeam, 53), (.c4, 54)] {
+            var b = zone
+            b.replaceSubrange(0x23..<0x25, with: Nibble.encode(n, count: 2))
+            shared.absorb(address: HPD15Map.tempPatchBulk.adding(PatchMap.zone(z)), data: b, base: HPD15Map.tempPatchBulk)
+        }
+        check("Note 53 → C3 puis D Beam", shared.noteZones[53] == [.c3, .dBeam])
+        check("D Beam partage sa note avec C3", shared.zonesSharingNote(with: .dBeam) == [.c3])
+        check("Note libre proposée pour le D Beam = 52", shared.freeNote(for: .dBeam) == 52, "\(String(describing: shared.freeNote(for: .dBeam)))")
+
+        // 5c. Courbe de vélocité, mode de déclenchement, copie de zone (v1.1)
+        check("24 courbes de vélocité (Linear … Fix16)", PatchMap.velocityCurveNames.count == 24
+              && PatchMap.velocityCurveName(0) == "Linear" && PatchMap.velocityCurveName(23) == "Fix16")
+        var z2 = zone
+        z2[PatchMap.ZoneParam.triggerMode] = 1
+        z2[PatchMap.ZoneParam.velocityCurve] = 6
+        var copyImg = PatchImage()
+        for (z, b) in [(Zone.a1, z2), (.a2, zone), (.ribbonL, zone)] {
+            copyImg.absorb(address: HPD15Map.tempPatchBulk.adding(PatchMap.zone(z)), data: b, base: HPD15Map.tempPatchBulk)
+        }
+        check("Zone : mode Gate et courbe Loud1 décodés", copyImg.zone(.a1)?.triggerMode == 1 && copyImg.zone(.a1)?.velocityCurve == 6)
+        check("Copie pad → pad : 18 octets (son, réglages, mode, courbe)", copyImg.transferBytes(from: .a1, to: .a2) == Array(z2[0..<0x12]))
+        check("Copie pad → ruban : 16 octets (sans mode ni courbe)", copyImg.transferBytes(from: .a1, to: .ribbonL)?.count == 0x10)
+        check("Copie vers soi-même refusée", copyImg.transferBytes(from: .a1, to: .a1) == nil)
+        check("Copie vers une zone non lue refusée", copyImg.transferBytes(from: .a1, to: .c5) == nil)
+
+        var rng = SystemRandomNumberGenerator()
+        let pads: [Zone] = [.a1, .a2, .a3, .a4, .a5, .b1, .b2, .b3, .b4, .b5, .c1, .c2, .c3, .c4, .c5]
+        let drawn = RandomComposer.draw(pool: Array(0..<50), zones: pads, using: &rng)
+        check("Tirage : 15 zones, 15 sons différents", drawn.count == 15 && Set(drawn.values).count == 15)
+        let small = RandomComposer.draw(pool: [7, 8], zones: [.a1, .a2, .a3], using: &rng)
+        check("Tirage avec petit choix : tout de même rempli", small.count == 3 && small.values.allSatisfy { [7, 8].contains($0) })
+        check("Tirage sans choix : rien", RandomComposer.draw(pool: [], zones: pads, using: &rng).isEmpty)
+
         // 6. Catalogue
         do {
             let cat = try HPD15Catalog.load()

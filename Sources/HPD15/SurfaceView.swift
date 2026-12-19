@@ -1,4 +1,6 @@
 import SwiftUI
+import AppKit
+import UniformTypeIdentifiers
 import HPD15Core
 
 /// Secteur d'anneau. Angles SwiftUI (0° = droite, sens horaire à l'écran), rayons en fraction du rayon total.
@@ -53,6 +55,56 @@ enum PadGeometry {
             return (ErasedShape(RingSector(start: s, end: s + 18, inner: ringInner, outer: 1)), s + 9, (1 + ringInner) / 2)
         }
     }
+
+    /// Pad sous un point du dessin (coordonnées dans le carré de côté `d`), pour le glisser-déposer.
+    static func zone(at p: CGPoint, diameter d: CGFloat) -> Zone? {
+        let r = d / 2
+        let dx = p.x - r, dy = p.y - r
+        let dist = sqrt(dx * dx + dy * dy) / r
+        guard dist <= 1 else { return nil }
+        if dist <= centerRadius { return .a3 }
+        var a = Double(atan2(dy, dx)) * 180 / .pi
+        if a < 0 { a += 360 }
+        if a < 90 { return .a5 }
+        if a < 180 { return .a1 }
+        if dist < ringInner { return a < 270 ? .a2 : .a4 }
+        let order: [Zone] = [.b1, .b2, .b3, .b4, .b5, .c1, .c2, .c3, .c4, .c5]
+        return order[min(9, max(0, Int((a - 180) / 18)))]
+    }
+}
+
+/// Dépôt d'un son (glissé depuis la liste) sur un des 15 pads du dessin.
+struct PadDropDelegate: DropDelegate {
+    let diameter: CGFloat
+    @Binding var hovered: Zone?
+    let perform: (Zone, Int) -> Void
+
+    func validateDrop(info: DropInfo) -> Bool { info.hasItemsConforming(to: [UTType.plainText]) }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        hovered = PadGeometry.zone(at: info.location, diameter: diameter)
+        return DropProposal(operation: hovered == nil ? .forbidden : .copy)
+    }
+
+    func dropExited(info: DropInfo) { hovered = nil }
+
+    func performDrop(info: DropInfo) -> Bool {
+        let target = PadGeometry.zone(at: info.location, diameter: diameter)
+        hovered = nil
+        guard let z = target, let provider = info.itemProviders(for: [UTType.plainText]).first else { return false }
+        return SoundDrop.load(provider) { v in perform(z, v) }
+    }
+}
+
+enum SoundDrop {
+    /// Lit la valeur du son transportée par le glisser, puis appelle `then` sur le fil principal.
+    static func load(_ provider: NSItemProvider, then: @escaping (Int) -> Void) -> Bool {
+        _ = provider.loadObject(ofClass: NSString.self) { obj, _ in
+            guard let text = obj as? NSString, let v = SoundDrag.value(text as String) else { return }
+            DispatchQueue.main.async { then(v) }
+        }
+        return true
+    }
 }
 
 /// Forme « effacée » (AnyShape n'existe qu'à partir de macOS 13).
@@ -68,6 +120,8 @@ struct SurfaceView: View {
     @ObservedObject private var palette = Palette.shared
     /// Fond opaque de chaque zone : les traits des zones voisines ne transparaissent plus (A3).
     private let base = Color(white: 0.13)
+    /// Zone survolée pendant un glisser-déposer de son.
+    @State private var dropZone: Zone?
 
     private let pads: [Zone] = [.a1, .a5, .a2, .a4, .b1, .b2, .b3, .b4, .b5, .c1, .c2, .c3, .c4, .c5, .a3]
 
@@ -88,6 +142,7 @@ struct SurfaceView: View {
                     ForEach(pads, id: \.self) { z in padView(z, diameter: d) }
                 }
                 .frame(width: d, height: d)
+                .onDrop(of: [UTType.plainText], delegate: PadDropDelegate(diameter: d, hovered: $dropZone) { z, v in drop(v, on: z) })
                 .position(x: cx, y: cy)
 
                 // Rubans
@@ -116,6 +171,19 @@ struct SurfaceView: View {
         return palette.color(cat).opacity(m.selectedZone == z ? 1.0 : 0.62)
     }
 
+    /// Son déposé sur une zone : il remplace le son, la zone est sélectionnée (et écoutée si l'option est active).
+    private func drop(_ value: Int, on z: Zone) {
+        m.setInstrument(value, for: z)
+        m.selectedZone = z
+        m.flash(z)
+        if Prefs.bool(Prefs.auditionOnPick) {
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                m.audition(z)
+            }
+        }
+    }
+
     /// Clic : sélection, et écoute si l'option est active (sinon : second clic = écoute).
     private func tap(_ z: Zone) {
         if Prefs.bool(Prefs.auditionOnClick) || m.selectedZone == z { m.audition(z) }
@@ -136,8 +204,12 @@ struct SurfaceView: View {
             g.shape.fill(zoneColor(z))
             g.shape.stroke(Theme.bg, lineWidth: 2.5)
             if selected { g.shape.stroke(Color.white, lineWidth: 3) }
+            if dropZone == z { g.shape.stroke(Theme.accent, style: StrokeStyle(lineWidth: 3, dash: [6, 4])) }
             VStack(spacing: 1) {
-                Text(z.rawValue).font(.system(size: z.isRingPad ? 10 : 13, weight: .heavy, design: .rounded))
+                HStack(spacing: 2) {
+                    Text(z.rawValue).font(.system(size: z.isRingPad ? 10 : 13, weight: .heavy, design: .rounded))
+                    if m.lockedZones.contains(z) { Image(systemName: "lock.fill").font(.system(size: z.isRingPad ? 7 : 9)) }
+                }
                 if !z.isRingPad, let i = inst {
                     Text(i.name).font(.system(size: 10, weight: .medium)).lineLimit(1)
                 }
@@ -162,7 +234,11 @@ struct SurfaceView: View {
             RoundedRectangle(cornerRadius: min(width, height) / 2).fill(zoneColor(z))
             RoundedRectangle(cornerRadius: min(width, height) / 2)
                 .stroke(selected ? Color.white : Color.white.opacity(0.12), lineWidth: selected ? 3 : 1)
-            Text(label)
+            if dropZone == z {
+                RoundedRectangle(cornerRadius: min(width, height) / 2)
+                    .stroke(Theme.accent, style: StrokeStyle(lineWidth: 3, dash: [6, 4]))
+            }
+            Text(m.lockedZones.contains(z) ? label + " 🔒" : label)
                 .font(.system(size: 9, weight: .heavy, design: .rounded))
                 .foregroundColor(.white)
                 .shadow(color: .black.opacity(0.8), radius: 1.5)
@@ -173,6 +249,11 @@ struct SurfaceView: View {
         .frame(width: width, height: height)
         .contentShape(RoundedRectangle(cornerRadius: min(width, height) / 2))
         .onTapGesture { tap(z) }
+        .onDrop(of: [UTType.plainText], isTargeted: Binding(get: { dropZone == z },
+                                                           set: { on in if on { dropZone = z } else if dropZone == z { dropZone = nil } })) { providers in
+            guard let p = providers.first else { return false }
+            return SoundDrop.load(p) { v in drop(v, on: z) }
+        }
         .help(inst.map { "\(label) · \($0.code) \($0.name)" } ?? label)
     }
 }

@@ -70,8 +70,35 @@ enum Prefs {
     /// Choisir un son dans la liste le fait sonner.
     static let auditionOnPick = "auditionOnPick"
 
+    /// Vélocité des notes d'écoute envoyées par le Mac (1-127).
+    static let auditionVelocity = "auditionVelocity"
+    /// Sons favoris (valeurs 0-600).
+    static let favoriteSounds = "favoriteSounds"
+
+    static func int(_ key: String, default value: Int) -> Int {
+        UserDefaults.standard.object(forKey: key) == nil ? value : UserDefaults.standard.integer(forKey: key)
+    }
+
     static func bool(_ key: String, default value: Bool = true) -> Bool {
         UserDefaults.standard.object(forKey: key) == nil ? value : UserDefaults.standard.bool(forKey: key)
+    }
+}
+
+// MARK: - Sons favoris (mémorisés sur ce Mac)
+
+final class Favorites: ObservableObject {
+    static let shared = Favorites()
+    @Published private(set) var values: Set<Int>
+
+    private init() {
+        values = Set(UserDefaults.standard.array(forKey: Prefs.favoriteSounds) as? [Int] ?? [])
+    }
+
+    func contains(_ v: Int) -> Bool { values.contains(v) }
+
+    func toggle(_ v: Int) {
+        if values.contains(v) { values.remove(v) } else { values.insert(v) }
+        UserDefaults.standard.set(values.sorted(), forKey: Prefs.favoriteSounds)
     }
 }
 

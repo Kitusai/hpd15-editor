@@ -39,7 +39,7 @@ enum Screen: String, CaseIterable, Identifiable {
 
 /// Paramètre d'une zone éditable dans l'inspecteur.
 enum ZoneParam {
-    case level, pitch, pan, decay, sweep, color, reverb, mfx
+    case level, pitch, pan, decay, sweep, color, reverb, mfx, note, triggerMode, velocityCurve
 
     var offset: Int {
         typealias P = PatchMap.ZoneParam
@@ -52,6 +52,9 @@ enum ZoneParam {
         case .color: return P.color
         case .reverb: return P.reverbSend
         case .mfx: return P.mfxSwitch
+        case .note: return P.midiNote
+        case .triggerMode: return P.triggerMode
+        case .velocityCurve: return P.velocityCurve
         }
     }
 
@@ -62,7 +65,10 @@ enum ZoneParam {
         case .pan: return Nibble.encode(max(1, min(129, v)), count: 2)
         case .decay, .sweep, .color: return [UInt8(max(-31, min(31, v)) + 31)]
         case .mfx: return [v != 0 ? 1 : 0]
+        case .note: return Nibble.encode(max(0, min(127, v)), count: 2)
         case .level, .reverb: return [UInt8(max(0, min(127, v)))]
+        case .triggerMode: return [UInt8(max(0, min(PatchMap.triggerModeNames.count - 1, v)))]
+        case .velocityCurve: return [UInt8(max(0, min(PatchMap.velocityCurveNames.count - 1, v)))]
         }
     }
 }
@@ -92,7 +98,20 @@ final class AppModel: ObservableObject {
     @Published var loadedEntryID: UUID?
     @Published var selectedZone: Zone = .a1
     @Published var flashZone: Zone?
-    private var noteMap: [Int: Zone] = [:]
+    private var noteZones: [Int: [Zone]] = [:]
+
+    /// Vélocités des dernières frappes reçues du HPD-15, par zone (pads et Trig seulement).
+    @Published var hits: [Zone: [Int]] = [:]
+    static let hitsKept = 16
+
+    /// Zone copiée (« Copier les réglages ») : instantané de son bloc.
+    struct ZoneClip { let from: Zone; let raw: [UInt8] }
+    @Published var zoneClip: ZoneClip?
+
+    /// Zones protégées de la composition aléatoire (cadenas).
+    @Published var lockedZones: Set<Zone> = []
+    /// Tirages successifs : sons d'avant chaque tirage, pour « Annuler le dernier tirage ».
+    @Published var randomHistory: [[Zone: Int]] = []
 
     // Interface
     @Published var screen: Screen = .set
@@ -223,7 +242,9 @@ final class AppModel: ObservableObject {
 
     private func adopt(_ img: PatchImage, origin: String, entry: UUID? = nil) {
         image = img
-        noteMap = img.noteMap
+        noteZones = img.noteZones
+        randomHistory = []                             // les tirages concernaient le set précédent
+        hits = [:]
         self.origin = origin
         loadedEntryID = entry
         dirty = false
@@ -268,6 +289,28 @@ final class AppModel: ObservableObject {
         } catch {
             errorMessage = Lf("Enregistrement : %@", error.localizedDescription)
         }
+    }
+
+    /// Remplace un fichier existant de la bibliothèque par le set en cours (« Enregistrer sous… » sur un nom déjà pris).
+    func replace(_ e: LibraryStore.Entry, name: String, details: String, tags: [String]) {
+        guard image.isComplete else { errorMessage = L("Le set n'est pas complet : relisez le HPD-15."); return }
+        let s = StoredSet.make(from: image, name: name, details: details, tags: tags, origin: e.item.origin,
+                               catalog: catalog, id: e.item.id, created: e.item.created)
+        do {
+            let ne = try library.update(e, with: s)
+            setName(name)
+            loadedEntryID = ne.id
+            origin = Lf("Fichier « %@ »", ne.item.name)
+            dirty = false
+        } catch {
+            errorMessage = Lf("Enregistrement : %@", error.localizedDescription)
+        }
+    }
+
+    /// Fichier de la bibliothèque qui porte déjà ce nom (casse ignorée).
+    func libraryEntry(named name: String) -> LibraryStore.Entry? {
+        let n = name.trimmingCharacters(in: .whitespaces)
+        return library.entries.first { $0.item.name.compare(n, options: .caseInsensitive) == .orderedSame }
     }
 
     /// Envoie un set de la bibliothèque dans le patch temporaire du HPD-15, puis relit et compare.
@@ -412,6 +455,22 @@ final class AppModel: ObservableObject {
 
     func setParam(_ p: ZoneParam, _ v: Int, for z: Zone) {
         writeZone(z, offset: p.offset, bytes: p.encode(v))
+        if p == .note { noteZones = image.noteZones }
+    }
+
+    /// Zones qui émettent la même note MIDI que `z`.
+    func zonesSharingNote(with z: Zone) -> [Zone] { image.zonesSharingNote(with: z) }
+
+    /// Zone que le HPD-15 fait sonner quand il reçoit la note de `z` (la première qui l'émet).
+    func soundingZone(for z: Zone) -> Zone? {
+        guard let s = image.zone(z) else { return nil }
+        return noteZones[s.midiNoteRaw]?.first
+    }
+
+    /// Donne à `z` la note libre la plus proche, pour que le Mac distingue enfin cette zone.
+    func assignFreeNote(_ z: Zone) {
+        guard let n = image.freeNote(for: z) else { return }
+        setParam(.note, n, for: z)
     }
 
     func setName(_ name: String) {
@@ -515,14 +574,84 @@ final class AppModel: ObservableObject {
     // MARK: - Écoute d'une zone depuis le Mac
 
     /// Fait sonner la zone sélectionnée par le HPD-15 (Note On sur le canal des pads).
-    func audition(_ z: Zone) {
+    /// Sans vélocité précisée : le volume d'écoute choisi dans les Réglages.
+    func audition(_ z: Zone, velocity: Int? = nil) {
+        let vel = max(1, min(127, velocity ?? Prefs.int(Prefs.auditionVelocity, default: 100)))
         guard let ch = padChannel, let s = image.zone(z), s.midiNoteRaw <= 127 else { return }
         let note = s.midiNoteRaw
+        // Note partagée : le HPD-15 jouerait la première zone (ex. C3 au lieu du D Beam) → on s'abstient.
+        if let first = noteZones[note]?.first, first != z { return }
         Task { @MainActor in
-            try? await self.client.sendRaw(MIDIMessage.noteOn(channel: ch, note: note, velocity: 100), label: "Note On")
+            try? await self.client.sendRaw(MIDIMessage.noteOn(channel: ch, note: note, velocity: vel), label: "Note On")
             await self.pause(400)
             try? await self.client.sendRaw(MIDIMessage.noteOff(channel: ch, note: note), label: "Note Off")
         }
+    }
+
+    func clearHits(_ z: Zone) { hits[z] = nil }
+
+    // MARK: - Copier, coller, échanger des zones
+
+    func copyZone(_ z: Zone) {
+        guard let s = image.zone(z) else { return }
+        zoneClip = ZoneClip(from: z, raw: s.raw)
+    }
+
+    /// Le presse-papiers peut-il être collé sur `z` ?
+    func canPaste(on z: Zone) -> Bool { pasteBytes(on: z) != nil }
+
+    private func pasteBytes(on z: Zone) -> [UInt8]? {
+        guard let c = zoneClip, image.zone(z) != nil else { return nil }
+        let inst = Nibble.decode(c.raw[0..<4])
+        if inst > 600 && z != .pedal { return nil }    // son réservé à la pédale
+        return Array(c.raw[0..<PatchMap.transferLength(from: c.from, to: z)])
+    }
+
+    /// Colle le son et les réglages copiés sur `z` (la note MIDI de `z` est conservée).
+    func pasteZone(on z: Zone) {
+        guard let b = pasteBytes(on: z) else { return }
+        writeZone(z, offset: 0, bytes: b)
+    }
+
+    /// Échange le son et les réglages de deux zones (chacune garde sa note MIDI).
+    func swapZones(_ a: Zone, _ b: Zone) {
+        guard let toB = image.transferBytes(from: a, to: b), let toA = image.transferBytes(from: b, to: a) else {
+            notice = L("Échange impossible : une des deux zones n'est pas lue, ou utilise un son réservé à la pédale.")
+            return
+        }
+        writeZone(b, offset: 0, bytes: toB)
+        writeZone(a, offset: 0, bytes: toA)
+    }
+
+    // MARK: - Composition aléatoire
+
+    func toggleLock(_ z: Zone) {
+        if lockedZones.contains(z) { lockedZones.remove(z) } else { lockedZones.insert(z) }
+    }
+
+    /// Sons possibles pour un tirage : familles choisies, sans « Off ».
+    func randomPool(families: Set<String>) -> [Int] {
+        (catalog?.instruments ?? []).filter { families.contains($0.category) && $0.value < 600 }.map { $0.value }
+    }
+
+    /// Tire au sort les sons des zones non verrouillées de `zones`. Renvoie le nombre de zones changées.
+    @discardableResult
+    func composeRandom(zones: [Zone], families: Set<String>) -> Int {
+        let targets = zones.filter { !lockedZones.contains($0) && image.zone($0) != nil }
+        var rng = SystemRandomNumberGenerator()
+        let drawn = RandomComposer.draw(pool: randomPool(families: families), zones: targets, using: &rng)
+        guard !drawn.isEmpty else { return 0 }
+        var before: [Zone: Int] = [:]
+        for z in targets { if let s = image.zone(z) { before[z] = s.inst } }
+        randomHistory.append(before)
+        for z in targets { if let v = drawn[z] { setInstrument(v, for: z) } }
+        return drawn.count
+    }
+
+    /// Remet les sons d'avant le dernier tirage.
+    func undoRandom() {
+        guard let before = randomHistory.popLast() else { return }
+        for (z, v) in before { setInstrument(v, for: z) }
     }
 
     // MARK: - Frappe sur l'appareil → sélection
@@ -531,9 +660,17 @@ final class AppModel: ObservableObject {
         if let ch = padChannel, Int(m[0] & 0x0F) + 1 != ch { return }
         switch m[0] & 0xF0 {
         case 0x90 where m.count == 3 && m[2] > 0:
-            guard let z = noteMap[Int(m[1])] else { return }
+            guard let zs = noteZones[Int(m[1])], let first = zs.first else { return }
+            // Note partagée : on garde la zone déjà sélectionnée si elle fait partie des candidates.
+            let z = zs.contains(selectedZone) ? selectedZone : first
             selectedZone = z
             flash(z)
+            if !z.isController {
+                var list = hits[z] ?? []
+                list.append(Int(m[2]))
+                if list.count > Self.hitsKept { list.removeFirst(list.count - Self.hitsKept) }
+                hits[z] = list
+            }
         case 0xB0 where m.count == 3 && m[1] == 0:
             lastBankMSB = Int(m[2])                     // Bank Select MSB émis par le HPD-15
         case 0xC0 where m.count == 2:
