@@ -114,10 +114,26 @@ struct ErasedShape: Shape {
     func path(in rect: CGRect) -> Path { make(rect) }
 }
 
+/// Éclair blanc d'une zone frappée. Seule cette vue suit les frappes : le reste du dessin n'est pas recalculé.
+struct FlashFill<S: Shape>: View {
+    @ObservedObject var live: LiveStore
+    let zone: Zone
+    let shape: S
+    var body: some View {
+        shape.fill(Color.white.opacity(live.flashZone == zone ? 0.95 : 0)).allowsHitTesting(false)
+    }
+}
+
 /// Représentation interactive du HPD-15 : clic = sélection, clic sur la zone déjà sélectionnée = écoute.
 struct SurfaceView: View {
     @EnvironmentObject var m: AppModel
     @ObservedObject private var palette = Palette.shared
+    /// Écran MIDI : la note de chaque zone remplace le nom du son.
+    private let notes: Bool
+    @AppStorage(Prefs.middleC) private var middleC = 4
+
+    init(notes: Bool = false) { self.notes = notes }
+
     /// Fond opaque de chaque zone : les traits des zones voisines ne transparaissent plus (A3).
     private let base = Color(white: 0.13)
     /// Zone survolée pendant un glisser-déposer de son.
@@ -127,9 +143,9 @@ struct SurfaceView: View {
 
     var body: some View {
         GeometryReader { geo in
-            let d = min(geo.size.width * 0.70, geo.size.height * 0.74)
+            let d = min(geo.size.width * 0.70, geo.size.height * 0.72)
             let cx = geo.size.width / 2
-            let cy = geo.size.height * 0.48
+            let cy = geo.size.height * 0.495   // D Beam en haut et pédale en bas tiennent dans le cadre
             ZStack {
                 // Corps de l'appareil
                 Circle()
@@ -164,9 +180,14 @@ struct SurfaceView: View {
         }
     }
 
+    private func noteText(_ z: Zone) -> String {
+        guard let n = m.zoneState(z)?.midiNoteRaw else { return "" }
+        return n > 127 ? "OFF" : noteName(n, middleC: middleC)
+    }
+
     private func zoneColor(_ z: Zone) -> Color {
-        if m.flashZone == z { return Color.white.opacity(0.95) }
         guard m.zoneState(z) != nil else { return Color.white.opacity(0.06) }
+        if notes { return z.seriesColor.opacity(m.selectedZone == z ? 1.0 : 0.62) }
         let cat = m.zoneState(z).flatMap { m.instrument($0.inst)?.category }
         return palette.color(cat).opacity(m.selectedZone == z ? 1.0 : 0.62)
     }
@@ -202,6 +223,7 @@ struct SurfaceView: View {
         ZStack {
             g.shape.fill(base)
             g.shape.fill(zoneColor(z))
+            FlashFill(live: m.live, zone: z, shape: g.shape)
             g.shape.stroke(Theme.bg, lineWidth: 2.5)
             if selected { g.shape.stroke(Color.white, lineWidth: 3) }
             if dropZone == z { g.shape.stroke(Theme.accent, style: StrokeStyle(lineWidth: 3, dash: [6, 4])) }
@@ -210,7 +232,9 @@ struct SurfaceView: View {
                     Text(z.rawValue).font(.system(size: z.isRingPad ? 10 : 13, weight: .heavy, design: .rounded))
                     if m.lockedZones.contains(z) { Image(systemName: "lock.fill").font(.system(size: z.isRingPad ? 7 : 9)) }
                 }
-                if !z.isRingPad, let i = inst {
+                if notes {
+                    Text(noteText(z)).font(.system(size: z.isRingPad ? 10 : 15, weight: .bold, design: .rounded)).lineLimit(1)
+                } else if !z.isRingPad, let i = inst {
                     Text(i.name).font(.system(size: 10, weight: .medium)).lineLimit(1)
                 }
             }
@@ -232,13 +256,14 @@ struct SurfaceView: View {
         return ZStack {
             RoundedRectangle(cornerRadius: min(width, height) / 2).fill(base)
             RoundedRectangle(cornerRadius: min(width, height) / 2).fill(zoneColor(z))
+            FlashFill(live: m.live, zone: z, shape: RoundedRectangle(cornerRadius: min(width, height) / 2))
             RoundedRectangle(cornerRadius: min(width, height) / 2)
                 .stroke(selected ? Color.white : Color.white.opacity(0.12), lineWidth: selected ? 3 : 1)
             if dropZone == z {
                 RoundedRectangle(cornerRadius: min(width, height) / 2)
                     .stroke(Theme.accent, style: StrokeStyle(lineWidth: 3, dash: [6, 4]))
             }
-            Text(m.lockedZones.contains(z) ? label + " 🔒" : label)
+            Text(label + (notes ? "  " + noteText(z) : "") + (m.lockedZones.contains(z) ? " 🔒" : ""))
                 .font(.system(size: 9, weight: .heavy, design: .rounded))
                 .foregroundColor(.white)
                 .shadow(color: .black.opacity(0.8), radius: 1.5)

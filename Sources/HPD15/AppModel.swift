@@ -21,9 +21,27 @@ struct LogLine: Identifiable {
     var plain: String { "\(time) \(direction.rawValue) \(text)" }
 }
 
+/// Frappes en direct, isolées du modèle principal : une frappe ne redessine que ce qui l'affiche.
+@MainActor final class LiveStore: ObservableObject {
+    struct Hit: Equatable { let zone: Zone; let velocity: Int }
+    @Published var flashZone: Zone?
+    /// Vélocités des dernières frappes reçues du HPD-15, par zone (pads et Trig seulement).
+    @Published var hits: [Zone: [Int]] = [:]
+    /// Dernière frappe reçue, toutes zones confondues.
+    @Published var last: Hit?
+    static let hitsKept = 16
+
+    func add(_ z: Zone, velocity: Int) {
+        last = Hit(zone: z, velocity: velocity)
+        guard !z.isController else { return }
+        hits[z] = Array(((hits[z] ?? []) + [velocity]).suffix(Self.hitsKept))
+    }
+}
+
 enum Screen: String, CaseIterable, Identifiable {
     case set = "Set"
     case effects = "Effets du set"
+    case midi = "MIDI"
     case library = "Bibliothèque"
     case settings = "Réglages"
     var id: String { rawValue }
@@ -31,6 +49,7 @@ enum Screen: String, CaseIterable, Identifiable {
         switch self {
         case .set: return "circle.grid.cross"
         case .effects: return "sparkles"
+        case .midi: return "pianokeys"
         case .library: return "folder"
         case .settings: return "slider.horizontal.3"
         }
@@ -65,7 +84,7 @@ enum ZoneParam {
         case .pan: return Nibble.encode(max(1, min(129, v)), count: 2)
         case .decay, .sweep, .color: return [UInt8(max(-31, min(31, v)) + 31)]
         case .mfx: return [v != 0 ? 1 : 0]
-        case .note: return Nibble.encode(max(0, min(127, v)), count: 2)
+        case .note: return Nibble.encode(max(0, min(128, v)), count: 2)   // 128 = OFF
         case .level, .reverb: return [UInt8(max(0, min(127, v)))]
         case .triggerMode: return [UInt8(max(0, min(PatchMap.triggerModeNames.count - 1, v)))]
         case .velocityCurve: return [UInt8(max(0, min(PatchMap.velocityCurveNames.count - 1, v)))]
@@ -97,12 +116,8 @@ final class AppModel: ObservableObject {
     /// Fichier de la bibliothèque dont vient le set (Enregistrer l'écrase).
     @Published var loadedEntryID: UUID?
     @Published var selectedZone: Zone = .a1
-    @Published var flashZone: Zone?
+    let live = LiveStore()
     private var noteZones: [Int: [Zone]] = [:]
-
-    /// Vélocités des dernières frappes reçues du HPD-15, par zone (pads et Trig seulement).
-    @Published var hits: [Zone: [Int]] = [:]
-    static let hitsKept = 16
 
     /// Zone copiée (« Copier les réglages ») : instantané de son bloc.
     struct ZoneClip { let from: Zone; let raw: [UInt8] }
@@ -112,6 +127,12 @@ final class AppModel: ObservableObject {
     @Published var lockedZones: Set<Zone> = []
     /// Tirages successifs : sons d'avant chaque tirage, pour « Annuler le dernier tirage ».
     @Published var randomHistory: [[Zone: Int]] = []
+    /// Notes d'avant chaque affectation de l'écran MIDI, pour l'annuler.
+    @Published var noteHistory: [[Zone: Int]] = []
+    /// Courbes de vélocité d'avant le premier changement fait pour tout le set (écran MIDI).
+    @Published var curveBackup: [Zone: Int]?
+    /// Réglages d'émission (Ctrl, Pitch, Mute Tx) des rubans avant l'arrêt de leurs CC, pour les remettre.
+    var controlBackup: [Zone: [UInt8]] = [:]
 
     // Interface
     @Published var screen: Screen = .set
@@ -244,7 +265,11 @@ final class AppModel: ObservableObject {
         image = img
         noteZones = img.noteZones
         randomHistory = []                             // les tirages concernaient le set précédent
-        hits = [:]
+        noteHistory = []
+        curveBackup = nil
+        controlBackup = [:]
+        live.hits = [:]
+        live.last = nil
         self.origin = origin
         loadedEntryID = entry
         dirty = false
@@ -489,6 +514,16 @@ final class AppModel: ObservableObject {
         scheduleWrite(offset: off, count: 1)
     }
 
+    /// Écrit un octet du bloc COMMON.
+    func setCommon(_ param: Int, _ v: Int) {
+        let off = PatchMap.common + param
+        let byte = UInt8(max(0, min(127, v)))
+        guard image.byte(off) != nil, image.byte(off) != byte else { return }
+        image.set(off, [byte])
+        dirty = true
+        scheduleWrite(offset: off, count: 1)
+    }
+
     // MARK: - Effets du set (bloc EFFECT + COMMON 08)
 
     func effectByte(_ off: Int) -> Int? { image.byte(PatchMap.effect + off).map { Int($0) } }
@@ -543,7 +578,7 @@ final class AppModel: ObservableObject {
 
     var masterVolume: Int { Int(image.byte(PatchMap.common + PatchMap.CommonParam.masterVolume) ?? 100) }
 
-    private func writeZone(_ z: Zone, offset: Int, bytes: [UInt8]) {
+    func writeZone(_ z: Zone, offset: Int, bytes: [UInt8]) {
         let off = PatchMap.zone(z) + offset
         guard image.has(PatchMap.zone(z), PatchMap.zoneSize) else { return }
         if image.range(off, bytes.count) == bytes { return }
@@ -587,8 +622,6 @@ final class AppModel: ObservableObject {
             try? await self.client.sendRaw(MIDIMessage.noteOff(channel: ch, note: note), label: "Note Off")
         }
     }
-
-    func clearHits(_ z: Zone) { hits[z] = nil }
 
     // MARK: - Copier, coller, échanger des zones
 
@@ -663,14 +696,10 @@ final class AppModel: ObservableObject {
             guard let zs = noteZones[Int(m[1])], let first = zs.first else { return }
             // Note partagée : on garde la zone déjà sélectionnée si elle fait partie des candidates.
             let z = zs.contains(selectedZone) ? selectedZone : first
-            selectedZone = z
             flash(z)
-            if !z.isController {
-                var list = hits[z] ?? []
-                list.append(Int(m[2]))
-                if list.count > Self.hitsKept { list.removeFirst(list.count - Self.hitsKept) }
-                hits[z] = list
-            }
+            live.add(z, velocity: Int(m[2]))
+            // Réécrire la même valeur redessinerait toute la fenêtre pour rien.
+            if selectedZone != z { selectedZone = z }
         case 0xB0 where m.count == 3 && m[1] == 0:
             lastBankMSB = Int(m[2])                     // Bank Select MSB émis par le HPD-15
         case 0xC0 where m.count == 2:
@@ -725,11 +754,11 @@ final class AppModel: ObservableObject {
     }
 
     func flash(_ z: Zone) {
-        flashZone = z
+        live.flashZone = z
         flashTask?.cancel()
         flashTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 180_000_000)
-            if !Task.isCancelled { self.flashZone = nil }
+            if !Task.isCancelled { self.live.flashZone = nil }
         }
     }
 

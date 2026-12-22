@@ -61,20 +61,24 @@ Size `00 00 00 00` returns nothing for patches. Preset patches cannot be dumped:
 | `38 00` | LFO | 0x08 |
 | `40 00` | Common | 0x15 |
 
-**Pad / trigger block (0x2B)**: 00-03 instrument (0-600) · 04-07 pitch · 08 level · 09-0A pan · 0B decay · 0C sweep · 0D color · 0E reverb send · 0F M-FX switch (pad routed to the multi-effect) · 10 trigger mode · 11 velocity curve · 12 roll Rx · 1B-21 control/MIDI options · 23-24 MIDI note · 25 gate time · 26-2A pad pattern (B1-C5).
+**Pad / trigger block (0x2B)**: 00-03 instrument (0-600) · 04-07 pitch · 08 level · 09-0A pan · 0B decay · 0C sweep · 0D color · 0E reverb send · 0F M-FX switch (pad routed to the multi-effect) · 10 trigger mode · 11 velocity curve · 12 roll Rx · 1B Ctrl Tx · 1C Pitch Tx · 1D Mute Tx · 1E-21 other control options · 23-24 MIDI note · 25 gate time · 26-2A pad pattern (B1-C5).
 
 **Pad Set block (0x0C)**: 00-01 instrument (Pad Set list) · 02-05 pitch (5-cent steps) · 06 level · 07-08 pan · 09 decay · 0A reverb send · 0B M-FX switch (OFF / ON / PadData).
 
 **Effect block (0x18)**: 00 reverb type · 02 reverb algorithm · 03 level · 04 time · 05 HF damp · 06 delay feedback · 07 M-FX type · 08 M-FX depth · 09 M-FX algorithm · 0A output level · 0B reverb send · 0C-17 M-FX parameters 1-12.
 
-**Common block (0x15)**: 00 master volume · 01 resonance limit · 02-07 D Beam / ribbons sound & hold · **08 MULTI EFFECTS on/off** · 09 pad sensitivity type · 0A roll speed · 0B-14 patch name (10 ASCII characters).
+**Common block (0x15)**: 00 master volume · 01 resonance limit · 02 D Beam sound · 03 D Beam control · 04/05 ribbon L sound/hold · 06/07 ribbon R sound/hold · **08 MULTI EFFECTS on/off** · 09 pad sensitivity type · 0A roll speed · 0B-14 patch name (10 ASCII characters).
 
 ## Verified behaviours
 
 - **Instrument numbers**: value = position in the instrument list, 0 = L01, 600 = Off.
 - **Pad Set instrument**: value = number in the Pad Set list, 0 = none. **Writing it applies the five sounds of the set to the whole row**, and the HPD-15 recomputes it when a pad of the row is changed. Do not send it when restoring a patch.
 - **MIDI note** of a pad (23-24): the stored value is the MIDI note number. Pads send Note On on the pad channel with that note.
-- **Ribbons** send their note in one direction of the gesture and *note − 3* in the other (e.g. 59/56 and 78/75). D Beam sends its note.
+- **Ribbons** send their note in one direction of the gesture and *note − 3* in the other (e.g. 59/56 and 78/75). The D Beam does the same (79/76).
+- **Position controllers** on the pad channel, 0-127: CC 81 (D Beam), CC 82 (ribbon L), CC 83 (ribbon R). Checked with Ctrl Tx = 1 (ribbons) and with Pitch Tx = 1 (all three); nothing is sent when Ctrl, Pitch and Mute Tx are all 0. The D Beam also needs its [CONTROL] button (Common 03).
+- **Velocity curve** (11): it also shapes the velocity sent over MIDI. Value 8 (Fix1) always sends 7, value 23 (Fix16) always sends 127.
+- **Roll speed** (Common 0A): 0-20 = 1.0 to 3.0 notes per second (0.1 steps), 21-85 = 3.2 to 16.0 (0.2), 86-93 = 16.5 to 20 (0.5), 94-111 = 21 to 38 (1), 112-117 = 40 to 50 (2), 118-127 = 1/2, 1/3, 1/4, 1/6, 1/8, 1/12, 1/16, 1/24, 1/32, 1/48 of the sequencer tempo. Derived from the manual; 93 = 20 matches the Conga preset.
+- **Seq Sync = Ext**: tempo-relative rolls follow the incoming MIDI clock, even after stopping the internal sequencer with [PLAY/STOP]. An incoming Start also starts the internal sequencer.
 - Pads A1 and A5 also send CC 16 / CC 17 (positional sensing).
 - **Reverb type**: stored value = list position + 1 (1 = OFF, 2 = WarmRoom, 3 = DarkRoom…); 0 also behaves as OFF.
 - **Multi-effect type**: stored value = list position + 1 (80 = Hall A, 74 = 4TempoDly, 36 = Stereo Cho).

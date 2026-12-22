@@ -66,6 +66,9 @@ public enum Zone: String, CaseIterable, Codable, Identifiable {
     }
 
     public var isPad: Bool { blockHigh <= 0x1E }
+    /// Rubans et D Beam émettent leur note dans un sens du geste et « leur note − 3 » dans l'autre
+    /// (relevé : rubans 59/56 et 78/75 ; D Beam 79/76, le 2026-12-22).
+    public var sendsSecondNote: Bool { self == .ribbonL || self == .ribbonR || self == .dBeam }
     public var isController: Bool { (0x1F...0x22).contains(blockHigh) }
 }
 
@@ -106,6 +109,9 @@ public enum PatchMap {
         public static let mfxSwitch = 0x0F     // le pad passe (ou non) par le M-FX du patch
         public static let triggerMode = 0x10
         public static let velocityCurve = 0x11
+        public static let ctrlTx = 0x1B        // ce que la zone envoie comme contrôle (0 = OFF)
+        public static let pitchTx = 0x1C
+        public static let muteTx = 0x1D
         public static let midiNote = 0x23      // 2 octets nibblés, 0-128
     }
 
@@ -178,6 +184,20 @@ public enum PatchMap {
         "Hall A", "Hall B", "Tunnel", "Stadium", "GateReverb", "ReverseGate"
     ]
 
+    /// Vitesses du roulement (COMMON 0A, note *24 de la MIDI Implementation) : 118 vitesses fixes en notes
+    /// par seconde, puis 10 fractions de ronde relatives au tempo du séquenceur.
+    /// Contrôle : la valeur 93, lue dans le preset Conga, donne bien 20.
+    public static let rollSpeedNames: [String] = {
+        func steps(_ from: Int, _ to: Int, _ by: Int) -> [String] {      // en dixièmes
+            stride(from: from, through: to, by: by).map { $0 % 10 == 0 ? "\($0 / 10)" : "\($0 / 10).\($0 % 10)" }
+        }
+        return steps(10, 30, 1) + steps(32, 160, 2) + steps(165, 200, 5) + steps(210, 380, 10) + steps(400, 500, 20)
+            + ["1/2", "1/3", "1/4", "1/6", "1/8", "1/12", "1/16", "1/24", "1/32", "1/48"]
+    }()
+
+    /// Première valeur relative au tempo (1/2).
+    public static let rollSpeedFirstTempo = 118
+
     /// Algorithmes du multi-effet (offset 09, fixé par le type).
     public static let mfxAlgorithmNames = [
         "Stereo EQ", "CompLimiter", "Enhancer", "Spectrum", "Isolator", "DynamicFltr", "Sustainer", "Overdrive",
@@ -195,7 +215,9 @@ public enum PatchMap {
 
     public enum CommonParam {
         public static let masterVolume = 0x00
+        public static let dBeamControl = 0x03  // bouton D BEAM [CONTROL] : sans lui, aucun CC du D Beam
         public static let multiEffects = 0x08
+        public static let rollSpeed = 0x0A     // 0-127, voir PatchMap.rollSpeedNames
         public static let name = 0x0B          // 10 caractères ASCII 32-127
         public static let nameLength = 10
     }
@@ -255,18 +277,18 @@ public struct PatchImage: Equatable {
     }
 
     /// Table note MIDI → zone, d'après les notes du patch (validé le 2026-11-14 : valeur = n° de note).
-    /// Les rubans émettent aussi « leur note − 3 » selon le sens du geste (observé : 56 et 75).
+    /// Les rubans et le D Beam émettent aussi « leur note − 3 » (voir `Zone.sendsSecondNote`).
     public var noteMap: [Int: Zone] { noteZones.compactMapValues { $0.first } }
 
     /// Toutes les zones qui émettent chaque note (plusieurs si la note est partagée, ex. D Beam = C3).
-    /// Ordre : celui des zones (pads d'abord), puis les « note − 3 » des rubans.
+    /// Ordre : celui des zones (pads d'abord), puis les « note − 3 » des rubans et du D Beam.
     public var noteZones: [Int: [Zone]] {
         var map: [Int: [Zone]] = [:]
         for z in Zone.allCases {
             guard let s = zone(z), s.midiNoteRaw <= 127 else { continue }
             map[s.midiNoteRaw, default: []].append(z)
         }
-        for z in [Zone.ribbonL, .ribbonR] {
+        for z in Zone.allCases where z.sendsSecondNote {
             if let s = zone(z), s.midiNoteRaw >= 3, s.midiNoteRaw <= 127, !(map[s.midiNoteRaw - 3] ?? []).contains(z) {
                 map[s.midiNoteRaw - 3, default: []].append(z)
             }
@@ -280,15 +302,26 @@ public struct PatchImage: Equatable {
         return (noteZones[s.midiNoteRaw] ?? []).filter { $0 != z }
     }
 
-    /// Note libre la plus proche de la note actuelle de `z` (pour un ruban, « note − 3 » doit aussi être libre).
+    /// Zones qui partagent au moins une note émise (y compris la « note − 3 » des rubans et du D Beam), avec leurs partenaires.
+    public var sharedNotes: [Zone: [Zone]] {
+        var out: [Zone: [Zone]] = [:]
+        for zs in noteZones.values where zs.count > 1 {
+            for z in zs {
+                for other in zs where other != z && !(out[z] ?? []).contains(other) { out[z, default: []].append(other) }
+            }
+        }
+        return out.mapValues { $0.sorted { $0.blockHigh < $1.blockHigh } }   // ordre stable à l'affichage
+    }
+
+    /// Note libre la plus proche de la note actuelle de `z` (pour un ruban ou le D Beam, « note − 3 » doit aussi être libre).
     public func freeNote(for z: Zone) -> Int? {
         guard let s = zone(z) else { return nil }
         var used = Set<Int>()
         for (n, zs) in noteZones where zs.contains(where: { $0 != z }) { used.insert(n) }
-        let ribbon = (z == .ribbonL || z == .ribbonR)
+        let second = z.sendsSecondNote
         func ok(_ n: Int) -> Bool {
             guard (0...127).contains(n), !used.contains(n) else { return false }
-            return !ribbon || (n >= 3 && !used.contains(n - 3))
+            return !second || (n >= 3 && !used.contains(n - 3))
         }
         let start = min(127, s.midiNoteRaw)
         for d in 1...127 {

@@ -93,6 +93,8 @@ enum HPD15Checks {
         check("D Beam partage sa note avec C3", shared.zonesSharingNote(with: .dBeam) == [.c3])
         check("Note libre proposée pour le D Beam = 52", shared.freeNote(for: .dBeam) == 52, "\(String(describing: shared.freeNote(for: .dBeam)))")
 
+        check("D Beam : seconde note 50 reconnue", shared.noteZones[50] == [.dBeam])
+
         // 5c. Courbe de vélocité, mode de déclenchement, copie de zone (v1.1)
         check("24 courbes de vélocité (Linear … Fix16)", PatchMap.velocityCurveNames.count == 24
               && PatchMap.velocityCurveName(0) == "Linear" && PatchMap.velocityCurveName(23) == "Fix16")
@@ -116,6 +118,39 @@ enum HPD15Checks {
         let small = RandomComposer.draw(pool: [7, 8], zones: [.a1, .a2, .a3], using: &rng)
         check("Tirage avec petit choix : tout de même rempli", small.count == 3 && small.values.allSatisfy { [7, 8].contains($0) })
         check("Tirage sans choix : rien", RandomComposer.draw(pool: [], zones: pads, using: &rng).isEmpty)
+
+        let roll = PatchMap.rollSpeedNames
+        check("Roulement : 128 vitesses, 93 = 20, 117 = 50, 118 = 1/2, 124 = 1/16", roll.count == 128 && roll[0] == "1" && roll[20] == "3"
+              && roll[21] == "3.2" && roll[93] == "20" && roll[117] == "50" && roll[118] == "1/2" && roll[124] == "1/16" && roll[127] == "1/48")
+
+        // 5d. Gammes de l'écran MIDI (v1.2)
+        let cMajor = NoteLayout.assign(mode: .major, root: 48, includeBeams: true)
+        check("Do majeur depuis 48 : A1…C5 = 48…72",
+              NoteLayout.pads.map { cMajor?[$0] ?? -1 } == [48, 50, 52, 53, 55, 57, 59, 60, 62, 64, 65, 67, 69, 71, 72])
+        var layoutsOK = true, inScaleOK = true
+        for mode in ScaleMode.allCases {
+            for tonic in 0..<12 {
+                guard let map = NoteLayout.assign(mode: mode, root: 36 + tonic, includeBeams: true) else { layoutsOK = false; continue }
+                var sent = Array(map.values)
+                for r in NoteLayout.beams { if let n = map[r] { sent.append(n - 3) } }
+                if map.count != 18 || sent.count != 21 || Set(sent).count != 21 || sent.contains(where: { !(0...127).contains($0) }) { layoutsOK = false }
+                if !map.values.allSatisfy({ mode.intervals.contains(($0 - tonic) % 12) }) { inScaleOK = false }
+            }
+        }
+        check("\(ScaleMode.allCases.count) gammes × 12 tonalités : 21 notes émises, toutes différentes", layoutsOK)
+        check("Toutes les notes principales sont dans la gamme", inScaleOK)
+        check("28 gammes, toutes dans un groupe du menu, toutes différentes",
+              ScaleMode.allCases.count == 28 && ScaleMode.groups.flatMap { $0 } == ScaleMode.allCases
+              && Set(ScaleMode.allCases.map { $0.intervals }).count == 28)
+        check("Gamme trop haute refusée", NoteLayout.assign(mode: .majorPentatonic, root: 108, includeBeams: false) == nil)
+        if let m = cMajor {
+            let kept = Set([m[.ribbonL]!, m[.dBeam]!])
+            let other = NoteLayout.assign(mode: .major, root: 48, includeBeams: true, reserved: kept)
+            check("Notes réservées évitées par les rubans et le D Beam",
+                  other != nil && NoteLayout.beams.allSatisfy { !kept.contains(other![$0]!) })
+        }
+        check("Octaves : 60 = C4 ou C3, 0 = C-1 ou C-2", noteName(60, middleC: 4) == "C4" && noteName(60, middleC: 3) == "C3"
+              && noteName(0, middleC: 4) == noteName(0) && noteName(0, middleC: 3) == "C-2")
 
         // 6. Catalogue
         do {

@@ -9,7 +9,7 @@ cd "$(dirname "$0")"
 APP="Editeur HPD15.app"
 PRODUCT="HPD15"
 ICON_SRC="Icon/AppIcon.png"
-VERSION="1.1"
+VERSION="1.2"
 LOG="build-log.txt"
 : > "$LOG"
 

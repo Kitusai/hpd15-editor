@@ -8,12 +8,15 @@ The interface is available in **English and French** (automatic, or chosen in Se
 
 ![Set screen](docs/screenshot-set.png)
 
+![MIDI screen](docs/screenshot-midi.png)
+
 > This project replaces the earlier Electron prototype [`hpd15-studio`](https://github.com/Kitusai/hpd15-studio), now archived.
 
 ## Features
 
 - **Set screen**: faithful drawing of the HPD-15 surface (pads A1–C5, ribbons, D Beam, pedal, external triggers). Select a zone by clicking it or by playing it. The 601 instruments are listed by family with search; one click assigns a sound to the selected pad and plays it. Per-pad level, tuning, pan (fixed / random / alternate), decay, sweep, color, reverb send and multi-effect routing are sent live to the HPD-15. Drag a sound onto any zone of the drawing; mark favorite sounds.
-- **Dynamics** (new in 1.1): per-pad velocity curve (Linear, Exp, Log, Spline, Loud, Fix1–16) and trigger mode (Shot / Gate / Trig), velocity of the last hits received from each pad, audition at soft / medium / hard velocity. Handy to even out levels before recording.
+- **MIDI screen** (new in 1.2): play virtual instruments from the HPD-15. Choose the note sent by each pad, ribbon, D Beam, pedal and trigger, or assign one of 28 modes and scales to the whole set in any key. Velocity curve for the whole set, roll speed (including tempo-relative values), ribbon and D Beam position sent as MIDI controllers (CC 81–83), note assignments saved separately and usable with any set.
+- **Dynamics**: per-pad velocity curve (Linear, Exp, Log, Spline, Loud, Fix1–16) and trigger mode (Shot / Gate / Trig), velocity of the last hits received from each pad, audition at soft / medium / hard velocity. Handy to even out levels before recording.
 - **Copy, paste, swap** a zone's sound and settings (each zone keeps its MIDI note).
 - **Random composition**: draw sounds for all pads, one row or the selected zone, from chosen families, with padlocks on the zones to keep, *Again* and undo.
 - **Factory and user patches**: load any of the 160 presets or 80 user memories as the starting point of a set.
@@ -29,12 +32,12 @@ The editor **never writes to the HPD-15 user memories**: it only uses the tempor
 - macOS 12 or later, Intel or Apple Silicon.
 - A MIDI interface connected to the HPD-15 MIDI IN and OUT (developed with a Roland UM-ONE).
   With a UM-ONE, set its physical switch to **TAB** (class-compliant mode on macOS), not COMP.
-- HPD-15 Device ID 17 (factory setting). Recommended: SYSTEM > UTILITY > Seq Sync = Int, SYSTEM > MIDI > Soft Thru = OFF.
+- HPD-15 Device ID 17 (factory setting). Recommended: SYSTEM > MIDI > Soft Thru = OFF, and SYSTEM > UTILITY > Seq Sync = Int, unless you want rolls to follow the MIDI clock of your music software (see below).
 - To build: Xcode or just the Command Line Tools (`xcode-select --install`).
 
 ## Install
 
-1. Download `HPD15-Editor-1.1-macOS.zip` from the [latest release](https://github.com/Kitusai/hpd15-editor/releases/latest) and unzip it.
+1. Download `HPD15-Editor-1.2-macOS.zip` from the [latest release](https://github.com/Kitusai/hpd15-editor/releases/latest) and unzip it.
 2. Move **Editeur HPD15** to your Applications folder.
 3. The application is not notarized by Apple, so macOS blocks it the first time:
    1. A message says that "Editeur HPD15" was not opened: click **Done** (not *Move to Trash*).
@@ -45,6 +48,16 @@ The editor **never writes to the HPD-15 user memories**: it only uses the tempor
    After that, it opens normally.
 
 User manuals: [English](docs/HPD-15-Editor-manual-en.pdf) · [French](docs/HPD-15-Editor-manual-fr.pdf).
+
+## Rolls in time with your music software
+
+With a tempo-relative roll speed (1/2 to 1/48), the HPD-15 roll follows any software that sends MIDI clock:
+
+1. On the HPD-15, set SYSTEM > UTILITY > Seq Sync = Ext.
+2. Select an empty User pattern on the HPD-15: its internal sequencer starts along with your software, and there is no setting to prevent it.
+3. Turn on MIDI clock output to the HPD-15 interface in your software.
+
+The roll follows the tempo but starts when you press the pad. **Reaper users** can add the optional JSFX [`Reaper/HPD15-Roll-Snap.jsfx`](Reaper/HPD15-Roll-Snap.jsfx) before the virtual instrument: it holds each hit until the next grid step or beat (labels in French).
 
 ## Build and run
 
@@ -66,7 +79,7 @@ swift run HPD15Diag        # console MIDI diagnostics (see below)
 
 ## MIDI diagnostics tool
 
-`HPD15Diag` talks to the instrument from the terminal and writes a log in `Journaux/`. Commands: `complet` (default, read-only), `ports`, `ecoute` (shows which notes the pads send), `ecriture` (write test, restored afterwards), `cadence` (measures the required delay between messages), `effets` (guided effects test), `charger P0101`, `user U0101`. Options: `--port "UM-ONE"`, `--dev 10`, `--canal 10`, `-v`. *(The diagnostics tool is in French.)*
+`HPD15Diag` talks to the instrument from the terminal and writes a log in `Journaux/`. Commands: `complet` (default, read-only), `ports`, `ecoute` (shows which notes the pads send), `ecriture` (write test, restored afterwards), `cadence` (measures the required delay between messages), `effets` (guided effects test), `midi` (guided test: velocity curve over MIDI, ribbon and D Beam controllers; settings restored afterwards), `charger P0101`, `user U0101`. Options: `--port "UM-ONE"`, `--dev 10`, `--canal 10`, `-v`. *(The diagnostics tool is in French.)*
 
 ## Technical notes
 
@@ -77,6 +90,7 @@ The SysEx implementation was checked on real hardware. Highlights (details in [d
 - A whole patch is read with one dump request (`11 00 00 00`, 27 DT1 messages in about 2 s).
 - Instrument, pitch, pan and note values are "nibbled" (4 bits per byte).
 - Reverb and multi-effect type values are *list position + 1*, unlike what the manual suggests.
+- The velocity curve also shapes the velocity sent over MIDI, and the ribbons and D Beam send a second note three semitones below their own.
 - Writing a Pad Set instrument applies its five sounds to the whole row, so the editor never sends it.
 
 ## Project layout

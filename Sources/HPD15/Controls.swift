@@ -72,6 +72,8 @@ enum Prefs {
 
     /// Vélocité des notes d'écoute envoyées par le Mac (1-127).
     static let auditionVelocity = "auditionVelocity"
+    /// Octave affichée pour la note 60 : 4 (C4) ou 3 (C3).
+    static let middleC = "middleC"
     /// Sons favoris (valeurs 0-600).
     static let favoriteSounds = "favoriteSounds"
 

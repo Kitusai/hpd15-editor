@@ -16,6 +16,7 @@ struct ContentView: View {
                 switch m.screen {
                 case .set: SetView()
                 case .effects: EffectsView()
+                case .midi: MIDIView()
                 case .library: LibraryView(library: m.library)
                 case .settings: SettingsView()
                 }

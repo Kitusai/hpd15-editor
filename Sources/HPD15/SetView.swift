@@ -250,7 +250,7 @@ struct ZoneInspector: View {
                         }
                         .toggleStyle(.switch)
                         Divider().overlay(Theme.stroke)
-                        Text(Lf("Note MIDI : %@ (%d)", noteName(s.midiNoteRaw), s.midiNoteRaw))
+                        Text(Lf("Note MIDI : %@ (%d)", noteName(s.midiNoteRaw, middleC: Prefs.int(Prefs.middleC, default: 4)), s.midiNoteRaw))
                             .font(.system(size: 12)).foregroundColor(Theme.dim)
                     default:
                         PitchRow(cents: s.pitchCents) { m.setParam(.pitch, $0, for: z) }
@@ -526,6 +526,30 @@ struct ZoneActionsMenu: View {
 
 // MARK: - Dynamique du pad : courbe de vélocité, déclenchement, frappes reçues
 
+struct HitsRow: View {
+    @ObservedObject var live: LiveStore
+    let zone: Zone
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(L("Frappes reçues")).font(.system(size: 12)).frame(width: 128, alignment: .leading)
+            if let h = live.hits[zone], let last = h.last, let lo = h.min(), let hi = h.max() {
+                Text(Lf("dernière %d · min %d · max %d", last, lo, hi))
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                Spacer(minLength: 0)
+                Button { live.hits[zone] = nil } label: { Image(systemName: "xmark.circle") }
+                    .buttonStyle(.plain).foregroundColor(Theme.dim)
+                    .help(L("Effacer les frappes mémorisées"))
+            } else {
+                Text(L("frappez le pad pour voir la force des coups (1-127)"))
+                    .font(.system(size: 11)).foregroundColor(Theme.dim)
+                Spacer(minLength: 0)
+            }
+        }
+        .help(L("Vélocité des 16 dernières frappes, telle que le HPD-15 l'envoie en MIDI."))
+    }
+}
+
 struct DynamicsSection: View {
     @EnvironmentObject var m: AppModel
     let zone: Zone
@@ -568,22 +592,7 @@ struct DynamicsSection: View {
             }
             .help(L("Shot : le son va jusqu'au bout. Gate : il s'arrête quand on relâche le pad. Trig : une frappe le lance, la suivante l'arrête."))
 
-            HStack(spacing: 8) {
-                Text(L("Frappes reçues")).font(.system(size: 12)).frame(width: 128, alignment: .leading)
-                if let h = m.hits[zone], let last = h.last, let lo = h.min(), let hi = h.max() {
-                    Text(Lf("dernière %d · min %d · max %d", last, lo, hi))
-                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                    Spacer(minLength: 0)
-                    Button { m.clearHits(zone) } label: { Image(systemName: "xmark.circle") }
-                        .buttonStyle(.plain).foregroundColor(Theme.dim)
-                        .help(L("Effacer les frappes mémorisées"))
-                } else {
-                    Text(L("frappez le pad pour voir la force des coups (1-127)"))
-                        .font(.system(size: 11)).foregroundColor(Theme.dim)
-                    Spacer(minLength: 0)
-                }
-            }
-            .help(L("Vélocité des 16 dernières frappes, telle que le HPD-15 l'envoie en MIDI."))
+            HitsRow(live: m.live, zone: zone)
 
             HStack(spacing: 6) {
                 Text(L("Écouter à la force")).font(.system(size: 12)).frame(width: 128, alignment: .leading)

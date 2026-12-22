@@ -117,6 +117,7 @@ enum HPD15Diag {
             case "ecriture": try await writeTest(client, opt)
             case "cadence": try await cadence(client)
             case "effets": try await effectsExperiment(client)
+            case "midi": try await midiExperiment(client, opt)
             case "charger":
                 guard let code = opt.argument else { j.say("Usage : charger P0101 (ou U0305)"); break }
                 try await loadPatch(client, opt, code: code)
@@ -126,7 +127,7 @@ enum HPD15Diag {
                 }
                 _ = try await dumpPatch(client, base: HPD15Map.userPatchBulk(u.index), size: HPD15Map.dumpSizeUserPatch, label: u.code)
             default:
-                j.say("Commandes : complet (défaut) · ports · ecoute · ecriture · cadence · effets · charger P0101 · user U0101")
+                j.say("Commandes : complet (défaut) · ports · ecoute · ecriture · cadence · effets · midi · charger P0101 · user U0101")
                 j.say("Options : --port UM-ONE · --in … --out … · --dev 10 · --canal 10 · --secondes 20 · -v")
             }
         } catch {
@@ -422,6 +423,142 @@ enum HPD15Diag {
         j.say("\n[F6] Restauration de l'état initial")
         try await writeEffects(client, a.effect, a.mfxOn, label: "(initial)")
         j.say("    Terminé.")
+    }
+
+    // MARK: - Expérience « midi » (interactive, v1.2)
+
+    /// Recueille les messages de canal pendant `seconds` s.
+    final class Collector {
+        private let lock = NSLock()
+        private var items: [[UInt8]] = []
+        func add(_ m: [UInt8]) { lock.lock(); items.append(m); lock.unlock() }
+        func all() -> [[UInt8]] { lock.lock(); defer { lock.unlock() }; return items }
+    }
+
+    static func collect(_ client: HPD15Client, seconds: Int) async -> [[UInt8]] {
+        let c = Collector()
+        client.onChannelMessage = { c.add($0) }
+        try? await Task.sleep(nanoseconds: UInt64(seconds) * 1_000_000_000)
+        client.onChannelMessage = nil
+        return c.all()
+    }
+
+    /// Résumé lisible : notes reçues, puis chaque contrôleur avec son nombre de messages et son étendue.
+    static func summarize(_ msgs: [[UInt8]]) -> (lines: [String], hasControl: Bool) {
+        var values: [String: [Int]] = [:]
+        var notes: [Int] = []
+        for m in msgs where m.count >= 2 {
+            let last = Int(m[m.count - 1])
+            switch m[0] & 0xF0 {
+            case 0x90 where last > 0: if !notes.contains(Int(m[1])) { notes.append(Int(m[1])) }
+            case 0xA0: values["Pression polyphonique", default: []].append(last)
+            case 0xB0: values["CC \(m[1])", default: []].append(last)
+            case 0xD0: values["Aftertouch", default: []].append(last)
+            case 0xE0: values["Pitch bend", default: []].append(last)
+            default: break
+            }
+        }
+        var lines = ["Notes : " + (notes.isEmpty ? "aucune" : notes.map { "\($0) (\(noteName($0)))" }.joined(separator: ", "))]
+        for k in values.keys.sorted() {
+            let v = values[k]!
+            lines.append("\(k) : \(v.count) messages, de \(v.min()!) à \(v.max()!)")
+        }
+        if values.isEmpty { lines.append("Aucun contrôleur.") }
+        return (lines, !values.isEmpty)
+    }
+
+    static func midiExperiment(_ client: HPD15Client, _ opt: Options) async throws {
+        let j = journal
+        j.say("\nQuittez l'éditeur HPD-15 avant ce test. Seul le patch temporaire est modifié, puis remis en état.")
+        guard let ch = try await padChannel(client, opt) else { j.say("    Canal des pads inconnu : test impossible."); return }
+        j.say("    Canal des pads : \(ch)")
+        try await curveTest(client)
+        try await controllerTest(client)
+    }
+
+    /// Test 1 : la courbe de vélocité change-t-elle la vélocité envoyée en MIDI ?
+    /// Une courbe « Fix » donne un volume fixe : si elle agit sur le MIDI, toutes les vélocités sont égales.
+    static func curveTest(_ client: HPD15Client) async throws {
+        let j = journal
+        j.say("\n[M1] Courbe de vélocité et vélocité MIDI (pad A1)")
+        let block = HPD15Map.tempPatch.adding(PatchMap.zone(.a1))
+        guard let raw = try await client.readExact(block, size: PatchMap.zoneSize, label: "PAD A1", retries: 2) else {
+            j.say("    Lecture impossible."); record("Courbe de vélocité", false, "lecture impossible"); return
+        }
+        let state = ZoneState(zone: .a1, bytes: raw)
+        let addr = block.adding(PatchMap.ZoneParam.velocityCurve)
+        j.say("    Courbe actuelle : \(state.velocityCurve) (\(PatchMap.velocityCurveName(state.velocityCurve)))")
+        var spread: [Int: (count: Int, min: Int, max: Int)] = [:]
+        var failure: Error?
+        do {
+            for curve in [0, 8, 23] {
+                try await client.write(addr, data: [UInt8(curve)], label: "DT1 A1 courbe \(curve)")
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                let back = try await client.readExact(addr, size: 1, label: "A1 courbe", retries: 2)
+                j.say("\n    Courbe \(curve) (\(PatchMap.velocityCurveName(curve)))\(back == [UInt8(curve)] ? "" : " — ÉCRITURE NON CONFIRMÉE")")
+                _ = ask("Appuyez sur Entrée, puis frappez le pad A1 pendant 8 s : 4 coups très doux, puis 4 coups forts.")
+                let msgs = await collect(client, seconds: 8)
+                let vel = msgs.filter { $0.count == 3 && $0[0] & 0xF0 == 0x90 && $0[2] > 0 && Int($0[1]) == state.midiNoteRaw }.map { Int($0[2]) }
+                j.say("    Vélocités reçues : \(vel.isEmpty ? "aucune" : vel.map { String($0) }.joined(separator: " "))")
+                if let lo = vel.min(), let hi = vel.max() { spread[curve] = (vel.count, lo, hi) }
+            }
+            _ = ask("La courbe 23 est encore active. Si vous voyez son nom sur l'écran du HPD-15 (VeloCurve du pad A1), tapez-le ; sinon Entrée.")
+        } catch { failure = error }
+        try await client.write(addr, data: [UInt8(state.velocityCurve)], label: "DT1 A1 courbe (restauration)")
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        let restored = try await client.readExact(addr, size: 1, label: "A1 courbe", retries: 2)
+        j.say("    Courbe d'origine \(restored == [UInt8(state.velocityCurve)] ? "remise" : "NON confirmée : rechargez le patch")")
+        if let f = failure { throw f }
+
+        guard let lin = spread[0], let f1 = spread[8], let f16 = spread[23],
+              lin.count >= 4, f1.count >= 4, f16.count >= 4, lin.max - lin.min >= 25 else {
+            record("Courbe de vélocité", false, "pas assez de coups, ou coups trop semblables : à refaire")
+            return
+        }
+        let detail = "Linear \(lin.min)-\(lin.max), Fix1 \(f1.min)-\(f1.max), Fix16 \(f16.min)-\(f16.max)"
+        if f1.max - f1.min <= 2 && f16.max - f16.min <= 2 {
+            record("Courbe de vélocité", true, "elle AGIT sur la vélocité MIDI (\(detail))")
+        } else if f1.max - f1.min >= 25 && f16.max - f16.min >= 25 {
+            record("Courbe de vélocité", true, "elle N'AGIT PAS sur la vélocité MIDI (\(detail))")
+        } else {
+            record("Courbe de vélocité", false, "résultat peu clair (\(detail))")
+        }
+    }
+
+    /// Test 2 : contrôleurs émis par les rubans et le D Beam, réglage actuel puis Ctrl Tx = 1.
+    static func controllerTest(_ client: HPD15Client) async throws {
+        let j = journal
+        j.say("\n[M2] Contrôleurs envoyés par les rubans et le D Beam")
+        for (z, geste) in [(Zone.ribbonL, "glissez lentement le doigt sur le RUBAN GAUCHE, dans les deux sens"),
+                           (.ribbonR, "glissez lentement le doigt sur le RUBAN DROIT, dans les deux sens"),
+                           (.dBeam, "approchez et éloignez lentement la main du D BEAM")] {
+            let addr = HPD15Map.tempPatch.adding(PatchMap.zone(z) + PatchMap.ZoneParam.ctrlTx)
+            guard let tx = try await client.readExact(addr, size: 3, label: "\(z.rawValue) Ctrl/Pitch/Mute Tx", retries: 2) else {
+                j.say("    \(z.rawValue) : lecture impossible."); record("Contrôleurs \(z.rawValue)", false, "lecture impossible"); continue
+            }
+            j.say("\n    \(z.rawValue) : Ctrl Tx \(tx[0]) · Pitch Tx \(tx[1]) · Mute Tx \(tx[2])")
+            _ = ask("Bouton [CONTROL] de cette commande allumé sur le HPD-15 si possible. Appuyez sur Entrée, puis \(geste) pendant 8 s.")
+            var result = summarize(await collect(client, seconds: 8))
+            for l in result.lines { j.say("      " + l) }
+            var note = "réglage actuel"
+            if !result.hasControl && tx[0] == 0 {
+                var failure: Error?
+                do {
+                    try await client.write(addr, data: [1], label: "DT1 \(z.rawValue) Ctrl Tx = 1")
+                    try? await Task.sleep(nanoseconds: 300_000_000)
+                    _ = ask("Second essai avec Ctrl Tx activé. Appuyez sur Entrée, puis refaites le même geste pendant 8 s.")
+                    result = summarize(await collect(client, seconds: 8))
+                    for l in result.lines { j.say("      " + l) }
+                    note = "avec Ctrl Tx = 1"
+                } catch { failure = error }
+                try await client.write(addr, data: [tx[0]], label: "DT1 \(z.rawValue) Ctrl Tx (restauration)")
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                let back = try await client.readExact(addr, size: 1, label: "\(z.rawValue) Ctrl Tx", retries: 2)
+                j.say("    Réglage d'origine \(back == [tx[0]] ? "remis" : "NON confirmé : rechargez le patch")")
+                if let f = failure { throw f }
+            }
+            record("Contrôleurs \(z.rawValue)", true, "\(note) : " + result.lines.joined(separator: " · "))
+        }
     }
 
     // MARK: - Test d'écriture (patch temporaire seulement, valeur restaurée)

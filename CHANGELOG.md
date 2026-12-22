@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.2 — 2026-12-22
+
+- MIDI screen: note and octave sent by each pad, ribbon, D Beam, pedal and trigger, to play virtual instruments.
+- Assign a scale to the whole set: 28 modes and scales, any key, from the chosen octave; undo.
+- Velocity curve for the whole set, with the velocity of the last hit; one color per pad row, beams, pedal and triggers.
+- Pads light up faster when played (hits no longer redraw the whole window).
+- Roll speed, including tempo-relative values; ribbon and D Beam position as MIDI controllers (CC 81-83).
+- Note assignments saved separately (`.hpdnotes`) and usable with any set.
+- Octave numbering: note 60 shown as C4 or C3.
+- The D Beam's second note (three semitones lower) is now recognized.
+- The drawing no longer gets clipped in tall windows.
+- Optional Reaper effect `Reaper/HPD15-Roll-Snap.jsfx`: starts rolls on the grid.
+- Diagnostics: `swift run HPD15Diag midi` (velocity curve over MIDI, ribbon and D Beam controllers).
+
 ## 1.1 — 2026-12-19
 
 - Pad panel: velocity curve (Linear, Exp, Log, Spline, Loud, Fix1-16) and trigger mode (Shot / Gate / Trig).

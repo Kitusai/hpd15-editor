@@ -1,0 +1,146 @@
+desc:HPD-15 Roll Snap (cale le roulement sur la grille)
+//author: Kitusai
+//tags: MIDI processing HPD-15
+// A placer AVANT l'instrument virtuel. Pendant la lecture, chaque note attend le pas suivant de la grille ;
+// les repetitions d'un roulement sont ensuite posees une par une sur les pas suivants.
+// A l'arret, tout passe sans changement. Les controleurs passent toujours sans changement.
+
+slider1:6<0,9,1{1/2,1/3,1/4,1/6,1/8,1/12,1/16,1/24,1/32,1/48}>Grille (comme la vitesse du roulement)
+slider2:0<0,1,1{Pas suivant,Temps suivant}>Depart du roulement
+slider3:50<5,500,5>Duree minimale des notes (ms)
+
+in_pin:none
+out_pin:none
+
+@init
+QMAX = 512;
+q_t = 0; q_on = 512; q_key = 1024; q_vel = 1536; q_id = 2048;
+sounding = 4096; last_arr = 6144; last_step = 8192; last_tgt = 10240; cur_id = 12288; shift = 14336;
+KEYS = 2048;
+FAR = 0 - 1000000000;
+
+function reset() local(i)
+(
+  qn = 0;
+  i = 0;
+  loop(KEYS,
+    sounding[i] = 0; cur_id[i] = 0; shift[i] = 0;
+    last_arr[i] = FAR; last_step[i] = FAR; last_tgt[i] = FAR;
+    i += 1;
+  );
+);
+
+// Coupe les notes en cours, puis oublie tout (arret, saut, changement de grille).
+function flush() local(i)
+(
+  i = 0;
+  loop(KEYS,
+    sounding[i] ? midisend(0, $x80 | floor(i / 128), i & 127, 0);
+    i += 1;
+  );
+  reset();
+);
+
+function grid_up(x, unit) ( ceil(x / unit - 0.000001) * unit; );
+
+function push(t, on, key, vel, id)
+(
+  qn < QMAX ? (
+    q_t[qn] = t; q_on[qn] = on; q_key[qn] = key; q_vel[qn] = vel; q_id[qn] = id;
+    qn += 1;
+  );
+);
+
+function hit(now, key, vel) local(d, n, s, t, unit)
+(
+  d = now - last_arr[key];
+  n = floor(d / step + 0.5);
+  // Repetition reguliere : on avance d'autant de pas, sans dependre des petits ecarts d'arrivee.
+  n >= 1 && n <= 4 && abs(d - n * step) < 0.3 * step ? (
+    s = last_step[key] + n * step;
+    (s - now < -0.3 * step || s - now > 1.3 * step) ? s = grid_up(now, step);
+  ) : (
+    s = grid_up(now, step);
+  );
+  t = s;
+  d > 4.5 * step ? (
+    unit = slider2 >= 0.5 && step < 1 ? 1 : step;
+    t = grid_up(now, unit);
+  );
+  last_arr[key] = now;
+  last_step[key] = s;
+  // Une seule note par pas : les frappes arrivees avant le depart sont ignorees.
+  t > last_tgt[key] + 0.001 ? (
+    serial += 1;
+    last_tgt[key] = t;
+    shift[key] = t - now;
+    cur_id[key] = serial;
+    push(t, 1, key, vel, serial);
+  );
+);
+
+function release(now, key)
+(
+  push(max(now + shift[key], last_tgt[key] + slider3 * 0.001 * tempo / 60), 0, key, 0, cur_id[key]);
+);
+
+function emit(limit) local(i, best, key, offs, ch, more)
+(
+  more = 1;
+  while (more && qn > 0) (
+    best = 0; i = 1;
+    while (i < qn) (
+      (q_t[i] < q_t[best] || (q_t[i] == q_t[best] && q_on[i] < q_on[best])) ? best = i;
+      i += 1;
+    );
+    q_t[best] < limit ? (
+      key = q_key[best];
+      ch = floor(key / 128);
+      offs = max(0, min(samplesblock - 1, floor((q_t[best] - b0) / bps)));
+      q_on[best] ? (
+        sounding[key] ? midisend(offs, $x80 | ch, key & 127, 0);
+        midisend(offs, $x90 | ch, key & 127, q_vel[best]);
+        sounding[key] = q_id[best];
+      ) : (
+        sounding[key] == q_id[best] ? (
+          midisend(offs, $x80 | ch, key & 127, 0);
+          sounding[key] = 0;
+        );
+      );
+      qn -= 1;
+      q_t[best] = q_t[qn]; q_on[best] = q_on[qn]; q_key[best] = q_key[qn];
+      q_vel[best] = q_vel[qn]; q_id[best] = q_id[qn];
+    ) : (
+      more = 0;
+    );
+  );
+);
+
+reset();
+serial = 0; was_playing = 0; expected = 0; old_grid = -1;
+
+@block
+i0 = floor(slider1 + 0.5);
+div = i0 == 0 ? 2 : i0 == 1 ? 3 : i0 == 2 ? 4 : i0 == 3 ? 6 : i0 == 4 ? 8 : i0 == 5 ? 12 : i0 == 6 ? 16 : i0 == 7 ? 24 : i0 == 8 ? 32 : 48;
+step = 4 / div;                       // en noires
+playing = play_state & 1;
+bps = tempo / 60 / srate;             // noires par echantillon
+b0 = beat_position;
+(playing != was_playing || div != old_grid || (playing && abs(b0 - expected) > 0.02)) ? flush();
+was_playing = playing; old_grid = div;
+
+while (midirecv(off, m1, m2, m3)) (
+  st = m1 & $xF0;
+  k = (m1 & 15) * 128 + m2;
+  now = b0 + off * bps;
+  playing && st == $x90 && m3 > 0 ? (
+    hit(now, k, m3);
+  ) : playing && (st == $x80 || st == $x90) && cur_id[k] ? (
+    release(now, k);
+  ) : (
+    midisend(off, m1, m2, m3);
+  );
+);
+
+expected = b0 + samplesblock * bps;
+playing ? emit(expected);
